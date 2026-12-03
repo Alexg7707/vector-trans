@@ -54,3 +54,34 @@ test('a Telegram rate limit returns a retry hint without resending the request',
     assert.equal(res.body.ok, undefined);
   }
 });
+
+test('transport and malformed delivery responses never acknowledge or retry an uncertain request', async t => {
+  const originalToken = process.env.TELEGRAM_BOT_TOKEN;
+  const originalChat = process.env.TELEGRAM_CHAT_ID;
+  t.after(() => {
+    if (originalToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = originalToken;
+    if (originalChat === undefined) delete process.env.TELEGRAM_CHAT_ID;
+    else process.env.TELEGRAM_CHAT_ID = originalChat;
+  });
+  process.env.TELEGRAM_BOT_TOKEN = 'test-token';
+  process.env.TELEGRAM_CHAT_ID = 'test-chat';
+  t.mock.method(globalThis, 'fetch');
+
+  const outcomes = [
+    async () => { throw new Error('network unavailable'); },
+    async () => new Response('not JSON', {status: 200}),
+    async () => Response.json({ok: false}, {status: 200}),
+  ];
+  for (const outcome of outcomes) {
+    fetch.mock.mockImplementation(outcome);
+    const callsBefore = fetch.mock.callCount();
+    const res = response();
+    await handler(request(sample), res);
+    assert.equal(fetch.mock.callCount(), callsBefore + 1, 'must not retry a possibly delivered request');
+    assert.equal(res.statusCode, 502);
+    assert.equal(res.body.ok, undefined);
+    assert.equal(res.headers['Cache-Control'], 'no-store');
+    assert.doesNotMatch(res.body.error, /test-token|test-chat|network unavailable/);
+  }
+});
